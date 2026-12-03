@@ -36,21 +36,44 @@ Open it in a browser. If you see `{"ok":true,...}`, it's live.
 
 Running `setup` on an empty sheet creates this header row:
 
-| Received At | source | sub-source | name | email | phone | message |
-|---|---|---|---|---|---|---|
+| source | sub-source | received at | client name | phone | email | event type | event date | event venue | guests | budget | additional message |
+|---|---|---|---|---|---|---|---|---|---|---|---|
 
-- **Received At** is filled in by the script with the time the lead arrived.
 - **source** is `Feasto` for every lead, unless the lead sends its own `source`. Change `CONFIG.DEFAULT_SOURCE` to use a different default.
-- **sub-source** says which form the lead came from:
+- **sub-source** says which form the lead came from (see below).
+- **received at** is filled in by the script with the time the lead arrived.
+- **The other columns** are filled from the lead's fields.
 
-  | Form | sub-source value |
-  |---|---|
-  | General inquiry form | `website-general inquiry` |
-  | InstaQuote form | `website-instaquote` |
+### Field names your forms can send
+
+Send each field with its column name, or with one of the other common names below. Capitals, spaces, `-` and `_` are ignored, so `Guest Count`, `guest_count` and `guestCount` are all the same.
+
+| Column | Also accepted |
+|---|---|
+| client name | name, full name, client, customer name, your name |
+| phone | phone number, mobile, mobile number, contact number, tel, telephone, cell |
+| email | email address, e-mail |
+| event type | type of event, occasion, event |
+| event date | date, date of event |
+| event venue | venue, location, event location, venue name, address |
+| guests | guest count, number of guests, no of guests, pax, headcount, attendees |
+| budget | estimated budget, budget range, price range |
+| additional message | message, comments, notes, additional info, details, inquiry |
+
+The full list is `CONFIG.ALIASES` in `Code.gs`, which you can add to.
+A field that matches no column (for example `page_url`) still gets saved, in a new column at the far right.
+A field the lead doesn't send is left blank.
+
+### Sub-source
+
+| Form | sub-source value |
+|---|---|
+| General inquiry form | `website-general inquiry` |
+| InstaQuote form | `website-instaquote` |
 
 Each form sets its sub-source in one of two ways:
 
-1. **In the lead data** (best for your own website forms): include a field named `sub-source`, for example `{"name":"Jane","email":"jane@x.com","sub-source":"website-instaquote"}`.
+1. **In the lead data** (best for your own website forms): include a field named `sub-source`, for example `{"client name":"Jane","email":"jane@x.com","sub-source":"website-instaquote"}`.
 2. **In the webhook URL** (best for Wix, Zapier or anything where you can't add a field): give each form its own URL.
    ```
    .../exec?token=YOUR_SECRET&sub_source=website-general%20inquiry
@@ -58,26 +81,25 @@ Each form sets its sub-source in one of two ways:
    ```
    (`%20` is how a URL writes a space.)
 
-Field names are matched ignoring capitals, spaces, `-` and `_`, so `sub-source`, `sub_source` and `Sub Source` all go into the same column.
 A lead with no sub-source is still saved, with that cell left blank.
 
 ## What it accepts
 
-- **JSON**: `{"name":"Jane","email":"jane@x.com","phone":"+1555..."}`
+- **JSON**: `{"client name":"Jane","email":"jane@x.com","phone":"+1555..."}`
 - **JSON array** (several leads at once): `[{...},{...}]`
 - **Form-encoded**: a standard HTML form POST
 - **Nested objects** are flattened: `{"utm":{"source":"google"}}` becomes the column `utm.source`
 - **Field lists** such as `[{"name":"email","value":"..."}]` (Facebook, Wix and similar) are expanded into columns
 
 Any field the sheet doesn't have yet is added as a new column automatically.
-Each row gets a `Received At` timestamp.
+Each row gets a `received at` timestamp.
 
 ## Test from a terminal
 
 ```bash
 curl -L -X POST "https://script.google.com/macros/s/XXXX/exec?token=YOUR_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"name":"Jane Doe","email":"jane@example.com","phone":"+15551234567","sub-source":"website-instaquote"}'
+  -d '{"client name":"Jane Doe","phone":"+15551234567","email":"jane@example.com","event type":"Wedding","event date":"2027-06-12","event venue":"Grand Ballroom","guests":150,"budget":"$10,000","additional message":"Looking for a quote","sub-source":"website-instaquote"}'
 ```
 
 (`-L` is required because Google answers a POST with a redirect. Most webhook tools follow it automatically.)
@@ -98,10 +120,15 @@ Use one copy per form and set `SUB_SOURCE` to that form's value.
 
 ```html
 <form id="lead-form">
-  <input name="name" placeholder="Name" required>
+  <input name="client name" placeholder="Name" required>
+  <input name="phone" type="tel" placeholder="Phone">
   <input name="email" type="email" placeholder="Email" required>
-  <input name="phone" placeholder="Phone">
-  <textarea name="message" placeholder="Message"></textarea>
+  <input name="event type" placeholder="Event type (e.g. Wedding, Corporate)">
+  <input name="event date" type="date">
+  <input name="event venue" placeholder="Event venue">
+  <input name="guests" type="number" min="1" placeholder="Number of guests">
+  <input name="budget" placeholder="Budget">
+  <textarea name="additional message" placeholder="Additional message"></textarea>
   <button type="submit">Send</button>
 </form>
 <script>
