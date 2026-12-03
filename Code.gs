@@ -19,12 +19,29 @@ const CONFIG = {
   // Expected sub-source values, one per form. Other values are still saved as sent.
   SUB_SOURCES: ['website-general inquiry', 'website-instaquote'],
   TIMEZONE: Session.getScriptTimeZone(),
+
+  // Other field names a form may send for each column. Matching ignores capitals,
+  // spaces, '-' and '_', so 'guest_count' and 'Guest Count' are the same.
+  ALIASES: {
+    'client name': ['name', 'full name', 'client', 'customer name', 'your name', 'first and last name'],
+    'phone': ['phone number', 'mobile', 'mobile number', 'contact number', 'tel', 'telephone', 'cell'],
+    'email': ['email address', 'e-mail', 'mail'],
+    'event type': ['type of event', 'occasion', 'event'],
+    'event date': ['date', 'date of event', 'event day'],
+    'event venue': ['venue', 'location', 'event location', 'venue name', 'address', 'event address'],
+    'guests': ['guest count', 'number of guests', 'no of guests', 'guests count', 'pax', 'headcount', 'head count', 'attendees'],
+    'budget': ['estimated budget', 'budget range', 'price range'],
+    'additional message': ['message', 'comments', 'comment', 'notes', 'note', 'additional info', 'additional information', 'details', 'inquiry', 'enquiry'],
+  },
 };
 
-const TIMESTAMP_HEADER = 'Received At';
+const TIMESTAMP_HEADER = 'received at';
 const SOURCE_HEADER = 'source';
 const SUB_SOURCE_HEADER = 'sub-source';
-const DEFAULT_HEADERS = [TIMESTAMP_HEADER, SOURCE_HEADER, SUB_SOURCE_HEADER, 'name', 'email', 'phone', 'event type', 'message'];
+const DEFAULT_HEADERS = [
+  SOURCE_HEADER, SUB_SOURCE_HEADER, TIMESTAMP_HEADER, 'client name', 'phone', 'email',
+  'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message',
+];
 
 /** Health check: open the URL in a browser to confirm it's live. */
 function doGet() {
@@ -47,6 +64,7 @@ function doPost(e) {
   const leads = (Array.isArray(payload) ? payload : [payload])
     .map(function (l) { return flatten_(l); })
     .filter(function (l) { return Object.keys(l).length > 0; })
+    .map(canonicalize_)
     .map(function (l) { return applySource_(l, e.parameter); });
 
   if (leads.length === 0) return json_({ ok: false, error: 'empty payload' });
@@ -83,8 +101,10 @@ function testWebhook() {
     postData: {
       type: 'application/json',
       contents: JSON.stringify({
-        name: 'Test Lead', email: 'test@example.com', phone: '+15551234567',
-        'sub-source': 'website-instaquote', 'event type': 'Wedding', utm: { campaign: 'demo' },
+        'sub-source': 'website-instaquote', name: 'Test Lead', phone: '+15551234567',
+        email: 'test@example.com', 'event type': 'Wedding', 'event date': '2027-06-12',
+        venue: 'Grand Ballroom', guests: 150, budget: '$10,000',
+        message: 'This is a test lead from testWebhook.',
       }),
     },
   });
@@ -103,6 +123,23 @@ function findKey_(obj, name) {
   const keys = Object.keys(obj || {});
   for (let i = 0; i < keys.length; i++) if (norm_(keys[i]) === target) return keys[i];
   return null;
+}
+
+/**
+ * Renames alias fields to their column name (name -> client name, message -> additional message).
+ * A field is only renamed when the lead doesn't also send the real column name.
+ */
+function canonicalize_(lead) {
+  const lookup = {};
+  Object.keys(CONFIG.ALIASES).forEach(function (col) {
+    CONFIG.ALIASES[col].forEach(function (a) { lookup[norm_(a)] = col; });
+  });
+  const out = {};
+  Object.keys(lead).forEach(function (k) {
+    const col = lookup[norm_(k)];
+    out[col && !findKey_(lead, col) && !findKey_(out, col) ? col : k] = lead[k];
+  });
+  return out;
 }
 
 /**
@@ -190,7 +227,7 @@ function appendLeads_(leads) {
   let headers = sheet.getLastColumn() > 0
     ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String)
     : [];
-  if (headers.indexOf(TIMESTAMP_HEADER) === -1) headers.unshift(TIMESTAMP_HEADER);
+  if (!findKey_(arrayToKeys_(headers), TIMESTAMP_HEADER)) headers.unshift(TIMESTAMP_HEADER);
 
   // Add any new fields as new columns (case-insensitive match on existing ones)
   const lower = headers.map(norm_);
@@ -213,6 +250,7 @@ function appendLeads_(leads) {
       .map(function (r) { return String(r[0]).trim().toLowerCase(); }));
   }
 
+  const tsNorm = norm_(TIMESTAMP_HEADER);
   const now = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
   const rows = [];
   const added = [];
@@ -229,7 +267,7 @@ function appendLeads_(leads) {
     }
 
     rows.push(lower.map(function (h, i) {
-      if (i === 0 && headers[0] === TIMESTAMP_HEADER) return now;
+      if (h === tsNorm) return now;
       return safe_(byLower[h]);
     }));
     added.push(lead);
@@ -247,6 +285,12 @@ function safe_(v) {
   if (typeof v === 'number' || typeof v === 'boolean') return v;
   const s = String(v);
   return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
+function arrayToKeys_(arr) {
+  const o = {};
+  arr.forEach(function (k) { o[k] = true; });
+  return o;
 }
 
 function getSheet_() {

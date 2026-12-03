@@ -54,12 +54,17 @@ function post(body, type = 'application/json', params = {}) {
 const row = (n) => Object.fromEntries(grid[0].map((h, i) => [h, grid[n][i]]));
 
 setup();
-assert.deepStrictEqual(grid[0], ['Received At', 'source', 'sub-source', 'name', 'email', 'phone', 'event type', 'message']);
+assert.deepStrictEqual(grid[0], [
+  'source', 'sub-source', 'received at', 'client name', 'phone', 'email',
+  'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message',
+]);
 
-// 1. sub-source in the JSON body; source defaults to Feasto
+// 1. sub-source in the JSON body; source defaults to Feasto; timestamp lands in "received at"
 assert.ok(post(JSON.stringify({ name: 'A', email: 'a@x.com', phone: '+1555', 'sub-source': 'website-instaquote' })).ok);
 assert.strictEqual(row(1).source, 'Feasto');
 assert.strictEqual(row(1)['sub-source'], 'website-instaquote');
+assert.strictEqual(row(1)['received at'], '2026-12-03 10:00:00');
+assert.strictEqual(row(1)['client name'], 'A'); // "name" goes into "client name"
 assert.strictEqual(row(1).phone, "'+1555"); // stored as text, shows as +1555
 
 // 2. sub-source in the webhook URL, spelled sub_source; batch with a duplicate
@@ -78,23 +83,45 @@ post(JSON.stringify({ name: 'E', email: 'e@x.com', source: 'Referral' }));
 assert.strictEqual(row(4).source, 'Referral');
 assert.strictEqual(row(4)['sub-source'], '');
 
-// 5. Facebook-style field list and nested fields still work
-post(JSON.stringify({ field_data: [{ name: 'full_name', values: ['C'] }, { name: 'email', values: ['c@x.com'] }], utm: { source: 'fb' } }));
-assert.strictEqual(row(5).full_name, 'C');
-assert.strictEqual(row(5)['utm.source'], 'fb');
+// 5. Facebook-style field list: full_name goes into "client name"
+post(JSON.stringify({ field_data: [{ name: 'full_name', values: ['C'] }, { name: 'email', values: ['c@x.com'] }] }));
+assert.strictEqual(row(5)['client name'], 'C');
 
-// 6. No new columns were created for the sub-source spelling variants
-assert.strictEqual(grid[0].filter((h) => norm_(h) === 'subsource').length, 1);
+// 6. Exact column names, sent as a website form would
+post('x', 'application/x-www-form-urlencoded', {
+  'client name': 'F', phone: '555', email: 'f@x.com', 'event type': 'Wedding', 'event date': '2027-06-12',
+  'event venue': 'Grand Ballroom', guests: '150', budget: '$10,000', 'additional message': 'Hi',
+  'sub-source': 'website-instaquote',
+});
+assert.deepStrictEqual(grid[6], ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'F', '555', 'f@x.com',
+  'Wedding', '2027-06-12', 'Grand Ballroom', '150', '$10,000', 'Hi']);
 
-// 7. Event type: every spelling lands in the one "event type" column
-post(JSON.stringify({ name: 'F', email: 'f@x.com', eventType: 'Wedding' }));
-post(JSON.stringify({ name: 'G', email: 'g@x.com', event_type: 'Corporate' }));
-post('x', 'application/x-www-form-urlencoded', { name: 'H', email: 'h@x.com', 'Event-Type': 'Birthday' });
-assert.deepStrictEqual([row(6), row(7), row(8)].map((r) => r['event type']), ['Wedding', 'Corporate', 'Birthday']);
-assert.strictEqual(grid[0].filter((h) => norm_(h) === 'eventtype').length, 1);
+// 7. Alternate names map to the right columns, in any spelling
+post(JSON.stringify({
+  'Full Name': 'G', mobile: '777', email_address: 'g@x.com', eventType: 'Corporate', date: '2027-01-01',
+  venue: 'Hotel X', guest_count: 80, 'Estimated Budget': '5000', message: 'Need a quote', page_url: 'https://site',
+}));
+const g = row(7);
+assert.deepStrictEqual(
+  [g['client name'], g.phone, g.email, g['event type'], g['event date'], g['event venue'], g.guests, g.budget, g['additional message']],
+  ['G', '777', 'g@x.com', 'Corporate', '2027-01-01', 'Hotel X', 80, '5000', 'Need a quote']);
+assert.strictEqual(g.page_url, 'https://site'); // unknown fields still get their own column
+
+// The 12 columns were never duplicated by spelling variants; only page_url was added
+assert.strictEqual(grid[0].length, 13);
+assert.strictEqual(grid[0][12], 'page_url');
+
+// If a lead sends both "name" and "client name", "client name" wins its column
+post(JSON.stringify({ name: 'nick', 'client name': 'H Real', email: 'h@x.com' }));
+assert.strictEqual(row(8)['client name'], 'H Real');
 
 // 8. Wrong token is rejected
 assert.strictEqual(JSON.parse(doPost({ parameter: { token: 'bad' }, postData: {} }).getContent()).error, 'unauthorized');
+
+grid = [[]]; setup(); testWebhook();
+assert.deepStrictEqual(grid[1].slice(0, 12), ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'Test Lead', "'+15551234567",
+  'test@example.com', 'Wedding', '2027-06-12', 'Grand Ballroom', 150, '$10,000', 'This is a test lead from testWebhook.']);
+assert.strictEqual(grid[0].length, 12);
 
 console.table(grid);
 console.log('All tests passed');
