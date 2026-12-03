@@ -24,7 +24,7 @@ const CONFIG = {
 const TIMESTAMP_HEADER = 'Received At';
 const SOURCE_HEADER = 'source';
 const SUB_SOURCE_HEADER = 'sub-source';
-const DEFAULT_HEADERS = [TIMESTAMP_HEADER, SOURCE_HEADER, SUB_SOURCE_HEADER, 'name', 'email', 'phone', 'message'];
+const DEFAULT_HEADERS = [TIMESTAMP_HEADER, SOURCE_HEADER, SUB_SOURCE_HEADER, 'name', 'email', 'phone', 'event type', 'message'];
 
 /** Health check: open the URL in a browser to confirm it's live. */
 function doGet() {
@@ -84,7 +84,7 @@ function testWebhook() {
       type: 'application/json',
       contents: JSON.stringify({
         name: 'Test Lead', email: 'test@example.com', phone: '+15551234567',
-        'sub-source': 'website-instaquote', utm: { campaign: 'demo' },
+        'sub-source': 'website-instaquote', 'event type': 'Wedding', utm: { campaign: 'demo' },
       }),
     },
   });
@@ -93,9 +93,9 @@ function testWebhook() {
 
 // ---------------------------------------------------------------- internals
 
-/** Header/field names match ignoring case, spaces, '-' and '_' (sub-source = sub_source = Sub Source). */
+/** Header/field names match ignoring case, spaces, '-' and '_' (event type = event_type = eventType). */
 function norm_(name) {
-  return String(name).trim().toLowerCase().replace(/[\s_-]+/g, '_');
+  return String(name).trim().toLowerCase().replace(/[\s_-]+/g, '');
 }
 
 function findKey_(obj, name) {

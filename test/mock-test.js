@@ -54,7 +54,7 @@ function post(body, type = 'application/json', params = {}) {
 const row = (n) => Object.fromEntries(grid[0].map((h, i) => [h, grid[n][i]]));
 
 setup();
-assert.deepStrictEqual(grid[0], ['Received At', 'source', 'sub-source', 'name', 'email', 'phone', 'message']);
+assert.deepStrictEqual(grid[0], ['Received At', 'source', 'sub-source', 'name', 'email', 'phone', 'event type', 'message']);
 
 // 1. sub-source in the JSON body; source defaults to Feasto
 assert.ok(post(JSON.stringify({ name: 'A', email: 'a@x.com', phone: '+1555', 'sub-source': 'website-instaquote' })).ok);
@@ -84,9 +84,16 @@ assert.strictEqual(row(5).full_name, 'C');
 assert.strictEqual(row(5)['utm.source'], 'fb');
 
 // 6. No new columns were created for the sub-source spelling variants
-assert.strictEqual(grid[0].filter((h) => norm_(h) === 'sub_source').length, 1);
+assert.strictEqual(grid[0].filter((h) => norm_(h) === 'subsource').length, 1);
 
-// 7. Wrong token is rejected
+// 7. Event type: every spelling lands in the one "event type" column
+post(JSON.stringify({ name: 'F', email: 'f@x.com', eventType: 'Wedding' }));
+post(JSON.stringify({ name: 'G', email: 'g@x.com', event_type: 'Corporate' }));
+post('x', 'application/x-www-form-urlencoded', { name: 'H', email: 'h@x.com', 'Event-Type': 'Birthday' });
+assert.deepStrictEqual([row(6), row(7), row(8)].map((r) => r['event type']), ['Wedding', 'Corporate', 'Birthday']);
+assert.strictEqual(grid[0].filter((h) => norm_(h) === 'eventtype').length, 1);
+
+// 8. Wrong token is rejected
 assert.strictEqual(JSON.parse(doPost({ parameter: { token: 'bad' }, postData: {} }).getContent()).error, 'unauthorized');
 
 console.table(grid);

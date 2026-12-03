@@ -36,8 +36,8 @@ Open it in a browser. If you see `{"ok":true,...}`, it's live.
 
 Running `setup` on an empty sheet creates this header row:
 
-| Received At | source | sub-source | name | email | phone | message |
-|---|---|---|---|---|---|---|
+| Received At | source | sub-source | name | email | phone | event type | message |
+|---|---|---|---|---|---|---|---|
 
 - **Received At** is filled in by the script with the time the lead arrived.
 - **source** is `Feasto` for every lead, unless the lead sends its own `source`. Change `CONFIG.DEFAULT_SOURCE` to use a different default.
@@ -58,7 +58,9 @@ Each form sets its sub-source in one of two ways:
    ```
    (`%20` is how a URL writes a space.)
 
-Field names are matched ignoring capitals, spaces, `-` and `_`, so `sub-source`, `sub_source` and `Sub Source` all go into the same column.
+- **event type** is the kind of event the lead is asking about (for example Wedding or Corporate). Send it as a field named `event type`.
+
+Field names are matched ignoring capitals, spaces, `-` and `_`, so `sub-source`, `sub_source` and `Sub Source` all go into the same column, and so do `event type`, `event_type` and `eventType`.
 A lead with no sub-source is still saved, with that cell left blank.
 
 ## What it accepts
@@ -101,6 +103,7 @@ Use one copy per form and set `SUB_SOURCE` to that form's value.
   <input name="name" placeholder="Name" required>
   <input name="email" type="email" placeholder="Email" required>
   <input name="phone" placeholder="Phone">
+  <input name="event type" placeholder="Event type (e.g. Wedding, Corporate)">
   <textarea name="message" placeholder="Message"></textarea>
   <button type="submit">Send</button>
 </form>
