@@ -32,6 +32,35 @@ Open it in a browser. If you see `{"ok":true,...}`, it's live.
 > **After editing the code:** click Deploy → Manage deployments → ✏ → Version: *New version* → Deploy.
 > This keeps the same URL. Choosing "New deployment" instead creates a new URL.
 
+## Sheet columns
+
+Running `setup` on an empty sheet creates this header row:
+
+| Received At | source | sub-source | name | email | phone | message |
+|---|---|---|---|---|---|---|
+
+- **Received At** is filled in by the script with the time the lead arrived.
+- **source** is `Feasto` for every lead, unless the lead sends its own `source`. Change `CONFIG.DEFAULT_SOURCE` to use a different default.
+- **sub-source** says which form the lead came from:
+
+  | Form | sub-source value |
+  |---|---|
+  | General inquiry form | `website-general inquiry` |
+  | InstaQuote form | `website-instaquote` |
+
+Each form sets its sub-source in one of two ways:
+
+1. **In the lead data** (best for your own website forms): include a field named `sub-source`, for example `{"name":"Jane","email":"jane@x.com","sub-source":"website-instaquote"}`.
+2. **In the webhook URL** (best for Wix, Zapier or anything where you can't add a field): give each form its own URL.
+   ```
+   .../exec?token=YOUR_SECRET&sub_source=website-general%20inquiry
+   .../exec?token=YOUR_SECRET&sub_source=website-instaquote
+   ```
+   (`%20` is how a URL writes a space.)
+
+Field names are matched ignoring capitals, spaces, `-` and `_`, so `sub-source`, `sub_source` and `Sub Source` all go into the same column.
+A lead with no sub-source is still saved, with that cell left blank.
+
 ## What it accepts
 
 - **JSON**: `{"name":"Jane","email":"jane@x.com","phone":"+1555..."}`
@@ -48,7 +77,7 @@ Each row gets a `Received At` timestamp.
 ```bash
 curl -L -X POST "https://script.google.com/macros/s/XXXX/exec?token=YOUR_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"name":"Jane Doe","email":"jane@example.com","phone":"+15551234567","source":"curl"}'
+  -d '{"name":"Jane Doe","email":"jane@example.com","phone":"+15551234567","sub-source":"website-instaquote"}'
 ```
 
 (`-L` is required because Google answers a POST with a redirect. Most webhook tools follow it automatically.)
@@ -65,6 +94,8 @@ curl -L -X POST "https://script.google.com/macros/s/XXXX/exec?token=YOUR_SECRET"
 
 ### Website form snippet
 
+Use one copy per form and set `SUB_SOURCE` to that form's value.
+
 ```html
 <form id="lead-form">
   <input name="name" placeholder="Name" required>
@@ -75,10 +106,12 @@ curl -L -X POST "https://script.google.com/macros/s/XXXX/exec?token=YOUR_SECRET"
 </form>
 <script>
   const WEBHOOK = "https://script.google.com/macros/s/XXXX/exec?token=YOUR_SECRET";
+  const SUB_SOURCE = "website-general inquiry"; // or "website-instaquote" on the InstaQuote form
   document.getElementById("lead-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.target));
-    data.source = location.href;
+    data["sub-source"] = SUB_SOURCE;
+    data.page_url = location.href;
     // text/plain avoids a CORS preflight, which Apps Script doesn't support
     await fetch(WEBHOOK, { method: "POST", mode: "no-cors",
       headers: { "Content-Type": "text/plain" }, body: JSON.stringify(data) });

@@ -15,11 +15,16 @@ const CONFIG = {
   SECRET: 'CHANGE_ME_TO_A_LONG_RANDOM_STRING', // required: shared token
   DEDUPE_FIELD: '',   // e.g. 'email' to skip leads already in the sheet; '' = off
   NOTIFY_EMAIL: '',   // e.g. 'you@example.com' to get an email per lead; '' = off
+  DEFAULT_SOURCE: 'Feasto', // put in the source column when a lead doesn't send one
+  // Expected sub-source values, one per form. Other values are still saved as sent.
+  SUB_SOURCES: ['website-general inquiry', 'website-instaquote'],
   TIMEZONE: Session.getScriptTimeZone(),
 };
 
 const TIMESTAMP_HEADER = 'Received At';
-const DEFAULT_HEADERS = [TIMESTAMP_HEADER, 'name', 'email', 'phone', 'source', 'message'];
+const SOURCE_HEADER = 'source';
+const SUB_SOURCE_HEADER = 'sub-source';
+const DEFAULT_HEADERS = [TIMESTAMP_HEADER, SOURCE_HEADER, SUB_SOURCE_HEADER, 'name', 'email', 'phone', 'message'];
 
 /** Health check: open the URL in a browser to confirm it's live. */
 function doGet() {
@@ -41,7 +46,8 @@ function doPost(e) {
 
   const leads = (Array.isArray(payload) ? payload : [payload])
     .map(function (l) { return flatten_(l); })
-    .filter(function (l) { return Object.keys(l).length > 0; });
+    .filter(function (l) { return Object.keys(l).length > 0; })
+    .map(function (l) { return applySource_(l, e.parameter); });
 
   if (leads.length === 0) return json_({ ok: false, error: 'empty payload' });
 
@@ -78,7 +84,7 @@ function testWebhook() {
       type: 'application/json',
       contents: JSON.stringify({
         name: 'Test Lead', email: 'test@example.com', phone: '+15551234567',
-        source: 'manual test', utm: { campaign: 'demo' },
+        'sub-source': 'website-instaquote', utm: { campaign: 'demo' },
       }),
     },
   });
@@ -86,6 +92,36 @@ function testWebhook() {
 }
 
 // ---------------------------------------------------------------- internals
+
+/** Header/field names match ignoring case, spaces, '-' and '_' (sub-source = sub_source = Sub Source). */
+function norm_(name) {
+  return String(name).trim().toLowerCase().replace(/[\s_-]+/g, '_');
+}
+
+function findKey_(obj, name) {
+  const target = norm_(name);
+  const keys = Object.keys(obj || {});
+  for (let i = 0; i < keys.length; i++) if (norm_(keys[i]) === target) return keys[i];
+  return null;
+}
+
+/**
+ * Fills source with CONFIG.DEFAULT_SOURCE when missing, and takes source/sub-source
+ * from the webhook URL (e.g. ...&sub_source=website-instaquote) when the lead body lacks them.
+ */
+function applySource_(lead, urlParams) {
+  const srcKey = findKey_(lead, SOURCE_HEADER);
+  if (!srcKey || lead[srcKey] === '' || lead[srcKey] == null) {
+    const k = findKey_(urlParams, SOURCE_HEADER);
+    lead[srcKey || SOURCE_HEADER] = (k && urlParams[k]) || CONFIG.DEFAULT_SOURCE;
+  }
+  const subKey = findKey_(lead, SUB_SOURCE_HEADER);
+  if (!subKey || lead[subKey] === '' || lead[subKey] == null) {
+    const k = findKey_(urlParams, SUB_SOURCE_HEADER);
+    if (k && urlParams[k]) lead[subKey || SUB_SOURCE_HEADER] = urlParams[k];
+  }
+  return lead;
+}
 
 function parseBody_(e) {
   const pd = e.postData;
@@ -157,12 +193,12 @@ function appendLeads_(leads) {
   if (headers.indexOf(TIMESTAMP_HEADER) === -1) headers.unshift(TIMESTAMP_HEADER);
 
   // Add any new fields as new columns (case-insensitive match on existing ones)
-  const lower = headers.map(function (h) { return h.trim().toLowerCase(); });
+  const lower = headers.map(norm_);
   leads.forEach(function (lead) {
     Object.keys(lead).forEach(function (k) {
-      if (lower.indexOf(k.trim().toLowerCase()) === -1) {
+      if (lower.indexOf(norm_(k)) === -1) {
         headers.push(k);
-        lower.push(k.trim().toLowerCase());
+        lower.push(norm_(k));
       }
     });
   });
@@ -171,7 +207,7 @@ function appendLeads_(leads) {
 
   // Optional dedupe
   let seen = null;
-  const dedupeCol = CONFIG.DEDUPE_FIELD ? lower.indexOf(CONFIG.DEDUPE_FIELD.toLowerCase()) : -1;
+  const dedupeCol = CONFIG.DEDUPE_FIELD ? lower.indexOf(norm_(CONFIG.DEDUPE_FIELD)) : -1;
   if (dedupeCol !== -1 && sheet.getLastRow() > 1) {
     seen = new Set(sheet.getRange(2, dedupeCol + 1, sheet.getLastRow() - 1, 1).getValues()
       .map(function (r) { return String(r[0]).trim().toLowerCase(); }));
@@ -184,7 +220,7 @@ function appendLeads_(leads) {
 
   leads.forEach(function (lead) {
     const byLower = {};
-    Object.keys(lead).forEach(function (k) { byLower[k.trim().toLowerCase()] = lead[k]; });
+    Object.keys(lead).forEach(function (k) { byLower[norm_(k)] = lead[k]; });
 
     if (seen && dedupeCol !== -1) {
       const key = String(byLower[lower[dedupeCol]] || '').trim().toLowerCase();
