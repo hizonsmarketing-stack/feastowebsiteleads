@@ -12,11 +12,13 @@
 
 const CONFIG = {
   SHEET_NAME: 'Leads',
+  SETTINGS_SHEET_NAME: 'Settings', // tab where you edit source and sub-source per form
   SECRET: 'CHANGE_ME_TO_A_LONG_RANDOM_STRING', // required: shared token
   DEDUPE_FIELD: '',   // e.g. 'email' to skip leads already in the sheet; '' = off
   NOTIFY_EMAIL: '',   // e.g. 'you@example.com' to get an email per lead; '' = off
-  DEFAULT_SOURCE: 'Feasto', // put in the source column when a lead doesn't send one
-  // Expected sub-source values, one per form. Other values are still saved as sent.
+  // Starting values for the Settings tab (setup() copies them there). After that,
+  // edit the Settings tab instead. These are only used if the Settings tab is missing.
+  DEFAULT_SOURCE: 'Feasto',
   SUB_SOURCES: ['website-general inquiry', 'website-instaquote'],
   TIMEZONE: Session.getScriptTimeZone(),
 
@@ -38,6 +40,9 @@ const CONFIG = {
 const TIMESTAMP_HEADER = 'received at';
 const SOURCE_HEADER = 'source';
 const SUB_SOURCE_HEADER = 'sub-source';
+const SETTINGS_DEFAULT_KEY = '(default)';
+const SETTINGS_HEADERS = ['form sends', 'source', 'sub-source'];
+
 const DEFAULT_HEADERS = [
   SOURCE_HEADER, SUB_SOURCE_HEADER, TIMESTAMP_HEADER, 'client name', 'phone', 'email',
   'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message',
@@ -61,11 +66,12 @@ function doPost(e) {
     return json_({ ok: false, error: 'invalid body: ' + err.message });
   }
 
+  const settings = loadSettings_();
   const leads = (Array.isArray(payload) ? payload : [payload])
     .map(function (l) { return flatten_(l); })
     .filter(function (l) { return Object.keys(l).length > 0; })
     .map(canonicalize_)
-    .map(function (l) { return applySource_(l, e.parameter); });
+    .map(function (l) { return applySource_(l, e.parameter, settings); });
 
   if (leads.length === 0) return json_({ ok: false, error: 'empty payload' });
 
@@ -90,7 +96,33 @@ function setup() {
     sheet.getRange(1, 1, 1, DEFAULT_HEADERS.length).setValues([DEFAULT_HEADERS]).setFontWeight('bold');
     sheet.setFrozenRows(1);
   }
-  console.log('Ready. Sheet: ' + sheet.getName());
+  setupSettings_();
+  console.log('Ready. Sheets: ' + sheet.getName() + ', ' + CONFIG.SETTINGS_SHEET_NAME);
+}
+
+/** Creates the Settings tab with starting values. Never overwrites a Settings tab that exists. */
+function setupSettings_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss.getSheetByName(CONFIG.SETTINGS_SHEET_NAME)) return;
+  const sh = ss.insertSheet(CONFIG.SETTINGS_SHEET_NAME);
+  const rows = [SETTINGS_HEADERS, [SETTINGS_DEFAULT_KEY, CONFIG.DEFAULT_SOURCE, '']]
+    .concat(CONFIG.SUB_SOURCES.map(function (sub) { return [sub, CONFIG.DEFAULT_SOURCE, sub]; }));
+  sh.getRange(1, 1, rows.length, 3).setValues(rows);
+  sh.getRange(1, 1, 1, 3).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  sh.getRange(1, 5, 7, 1).setValues([
+    ['How to use this tab'],
+    ['• Each row is one form. "form sends" must match the sub_source in that form\'s webhook URL.'],
+    ['• "source" and "sub-source" are what get written to the Leads tab. Edit them any time.'],
+    ['• Leave "sub-source" blank to save what the form sends, unchanged.'],
+    ['• The (default) row is used for leads that match no row, or send no sub-source.'],
+    ['• To add a form, add a row and use its "form sends" value as sub_source in the new form\'s URL.'],
+    ['• Changes apply to the next lead. No need to redeploy.'],
+  ]);
+  sh.getRange(1, 5).setFontWeight('bold');
+  sh.setColumnWidth(1, 220);
+  sh.setColumnWidth(2, 140);
+  sh.setColumnWidth(3, 220);
 }
 
 /** Run from the editor to simulate a lead without deploying. */
@@ -143,20 +175,52 @@ function canonicalize_(lead) {
 }
 
 /**
- * Fills source with CONFIG.DEFAULT_SOURCE when missing, and takes source/sub-source
- * from the webhook URL (e.g. ...&sub_source=website-instaquote) when the lead body lacks them.
+ * Reads the Settings tab: one row per form, mapping what the form sends as its
+ * sub-source to the source and sub-source written to the Leads tab.
  */
-function applySource_(lead, urlParams) {
-  const srcKey = findKey_(lead, SOURCE_HEADER);
-  if (!srcKey || lead[srcKey] === '' || lead[srcKey] == null) {
-    const k = findKey_(urlParams, SOURCE_HEADER);
-    lead[srcKey || SOURCE_HEADER] = (k && urlParams[k]) || CONFIG.DEFAULT_SOURCE;
-  }
+function loadSettings_() {
+  const settings = { defaultSource: CONFIG.DEFAULT_SOURCE, defaultSub: '', forms: {} };
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SETTINGS_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return settings;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(function (r) {
+    const key = String(r[0]).trim();
+    if (!key) return;
+    const source = String(r[1]).trim();
+    const sub = String(r[2]).trim();
+    if (norm_(key) === norm_(SETTINGS_DEFAULT_KEY)) {
+      if (source) settings.defaultSource = source;
+      settings.defaultSub = sub;
+    } else {
+      settings.forms[norm_(key)] = { source: source, sub: sub };
+    }
+  });
+  return settings;
+}
+
+function blank_(v) { return v === undefined || v === null || String(v).trim() === ''; }
+
+/**
+ * Sets source and sub-source on a lead using the Settings tab.
+ * The form's sub-source comes from the lead data or the webhook URL (...&sub_source=...).
+ * A source the lead sends itself (in its data or the URL) is kept.
+ */
+function applySource_(lead, urlParams, settings) {
+  settings = settings || loadSettings_();
   const subKey = findKey_(lead, SUB_SOURCE_HEADER);
-  if (!subKey || lead[subKey] === '' || lead[subKey] == null) {
-    const k = findKey_(urlParams, SUB_SOURCE_HEADER);
-    if (k && urlParams[k]) lead[subKey || SUB_SOURCE_HEADER] = urlParams[k];
+  const urlSubKey = findKey_(urlParams, SUB_SOURCE_HEADER);
+  const incomingSub = !blank_(subKey && lead[subKey]) ? String(lead[subKey]).trim()
+    : (urlSubKey && !blank_(urlParams[urlSubKey]) ? String(urlParams[urlSubKey]).trim() : '');
+  const form = incomingSub ? settings.forms[norm_(incomingSub)] : null;
+
+  const srcKey = findKey_(lead, SOURCE_HEADER);
+  if (blank_(srcKey && lead[srcKey])) {
+    const urlSrcKey = findKey_(urlParams, SOURCE_HEADER);
+    lead[srcKey || SOURCE_HEADER] = (urlSrcKey && !blank_(urlParams[urlSrcKey]) && urlParams[urlSrcKey]) ||
+      (form && form.source) || settings.defaultSource;
   }
+
+  const sub = (form && form.sub) || incomingSub || settings.defaultSub;
+  if (sub) lead[subKey || SUB_SOURCE_HEADER] = sub;
   return lead;
 }
 

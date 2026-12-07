@@ -3,31 +3,47 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 
-let grid = [[]];
-const sheet = {
-  getName: () => 'Leads',
-  getLastColumn: () => grid[0].length,
-  getLastRow: () => (grid[0].length ? grid.length : 0),
-  getRange: (r, c, nr, nc) => ({
-    getValues: () => {
-      const o = [];
-      for (let i = 0; i < nr; i++) {
-        o.push([]);
-        for (let j = 0; j < nc; j++) o[i].push((grid[r - 1 + i] || [])[c - 1 + j] ?? '');
-      }
-      return o;
-    },
-    setValues: (v) => {
-      v.forEach((row, i) => {
-        grid[r - 1 + i] = grid[r - 1 + i] || [];
-        row.forEach((x, j) => (grid[r - 1 + i][c - 1 + j] = x));
-      });
-      return { setFontWeight: () => {} };
-    },
-  }),
-  setFrozenRows: () => {},
+// Minimal fake of the SpreadsheetApp pieces Code.gs uses, with separate tabs.
+const sheets = {};
+function makeSheet(name) {
+  const sh = { name, grid: [[]] };
+  const chain = new Proxy({}, { get: () => () => chain }); // formatting calls are no-ops
+  const api = {
+    getName: () => name,
+    getLastColumn: () => sh.grid[0].length,
+    getLastRow: () => (sh.grid[0].length ? sh.grid.length : 0),
+    getRange: (r, c, nr = 1, nc = 1) => new Proxy({
+      getValues: () => {
+        const o = [];
+        for (let i = 0; i < nr; i++) {
+          o.push([]);
+          for (let j = 0; j < nc; j++) o[i].push((sh.grid[r - 1 + i] || [])[c - 1 + j] ?? '');
+        }
+        return o;
+      },
+      setValues: (v) => {
+        v.forEach((row, i) => {
+          sh.grid[r - 1 + i] = sh.grid[r - 1 + i] || [];
+          row.forEach((x, j) => (sh.grid[r - 1 + i][c - 1 + j] = x));
+        });
+        return chain;
+      },
+    }, { get: (t, k) => t[k] || (() => chain) }),
+  };
+  sh.api = new Proxy(api, { get: (t, k) => t[k] || (() => chain) });
+  sheets[name] = sh;
+  return sh.api;
+}
+const ss = {
+  getSheetByName: (n) => (sheets[n] ? sheets[n].api : null),
+  insertSheet: (n) => makeSheet(n),
+  getUrl: () => 'u',
 };
-global.SpreadsheetApp = { getActiveSpreadsheet: () => ({ getSheetByName: () => sheet, getUrl: () => 'u' }) };
+global.SpreadsheetApp = { getActiveSpreadsheet: () => ss };
+// "grid" is the Leads tab; "settings" is the Settings tab
+Object.defineProperty(global, 'grid', { get: () => (sheets.Leads ? sheets.Leads.grid : [[]]) });
+Object.defineProperty(global, 'settingsGrid', { get: () => sheets.Settings.grid });
+const resetSheets = () => Object.keys(sheets).forEach((k) => delete sheets[k]);
 global.Session = { getScriptTimeZone: () => 'UTC' };
 global.LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
 global.Utilities = { formatDate: () => '2026-12-03 10:00:00' };
@@ -118,7 +134,60 @@ assert.strictEqual(row(8)['client name'], 'H Real');
 // 8. Wrong token is rejected
 assert.strictEqual(JSON.parse(doPost({ parameter: { token: 'bad' }, postData: {} }).getContent()).error, 'unauthorized');
 
-grid = [[]]; setup(); testWebhook();
+// ---- Settings tab
+resetSheets(); setup();
+assert.deepStrictEqual(settingsGrid.slice(0, 4).map((r) => r.slice(0, 3)), [
+  ['form sends', 'source', 'sub-source'],
+  ['(default)', 'Feasto', ''],
+  ['website-general inquiry', 'Feasto', 'website-general inquiry'],
+  ['website-instaquote', 'Feasto', 'website-instaquote'],
+]);
+const setCell = (r, c, v) => (settingsGrid[r][c] = v);
+const last = () => row(grid.length - 1);
+
+// Rename the sub-source and source for InstaQuote in the Settings tab; the Wix URL stays the same
+setCell(3, 1, 'Feasto Catering'); setCell(3, 2, 'Website - InstaQuote');
+post(JSON.stringify({ name: 'S1', email: 's1@x.com' }), 'application/json', { sub_source: 'website-instaquote' });
+assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto Catering', 'Website - InstaQuote']);
+
+// Matching the "form sends" value ignores capitals, spaces and dashes
+post(JSON.stringify({ name: 'S2', email: 's2@x.com', 'sub-source': 'Website InstaQuote' }));
+assert.strictEqual(last()['sub-source'], 'Website - InstaQuote');
+
+// Changing the (default) source applies to forms with a blank source and to unmatched forms
+setCell(1, 1, 'Feasto HQ'); setCell(2, 1, '');
+post(JSON.stringify({ name: 'S3', email: 's3@x.com' }), 'application/json', { sub_source: 'website-general inquiry' });
+assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto HQ', 'website-general inquiry']);
+post(JSON.stringify({ name: 'S4', email: 's4@x.com' }), 'application/json', { sub_source: 'popup' });
+assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto HQ', 'popup']); // unknown form: kept as sent
+
+// Blank sub-source in Settings keeps what the form sent; (default) sub-source fills leads that send none
+setCell(2, 2, '');
+post(JSON.stringify({ name: 'S5', email: 's5@x.com' }), 'application/json', { sub_source: 'website-general inquiry' });
+assert.strictEqual(last()['sub-source'], 'website-general inquiry');
+setCell(1, 2, 'website-unknown');
+post(JSON.stringify({ name: 'S6', email: 's6@x.com' }));
+assert.strictEqual(last()['sub-source'], 'website-unknown');
+
+// A new form added as a row in Settings
+settingsGrid.push(['popup', 'Feasto', 'website-popup']);
+post(JSON.stringify({ name: 'S7', email: 's7@x.com' }), 'application/json', { sub_source: 'popup' });
+assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto', 'website-popup']);
+
+// A source the lead sends itself still wins
+post(JSON.stringify({ name: 'S8', email: 's8@x.com', source: 'Referral' }), 'application/json', { sub_source: 'popup' });
+assert.strictEqual(last().source, 'Referral');
+
+// setup() again never overwrites the edited Settings tab
+setup();
+assert.strictEqual(settingsGrid[3][2], 'Website - InstaQuote');
+
+// No Settings tab at all: falls back to CONFIG
+delete sheets.Settings;
+post(JSON.stringify({ name: 'S9', email: 's9@x.com' }), 'application/json', { sub_source: 'website-instaquote' });
+assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto', 'website-instaquote']);
+
+resetSheets(); setup(); testWebhook();
 assert.deepStrictEqual(grid[1].slice(0, 12), ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'Test Lead', "'+15551234567",
   'test@example.com', 'Wedding', '2027-06-12', 'Grand Ballroom', 150, '$10,000', 'This is a test lead from testWebhook.']);
 assert.strictEqual(grid[0].length, 12);

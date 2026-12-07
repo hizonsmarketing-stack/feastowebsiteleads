@@ -14,6 +14,7 @@ A free, serverless webhook (Google Apps Script) that appends every incoming lead
    - `DEDUPE_FIELD: 'email'` skips leads whose email is already in the sheet.
    - `NOTIFY_EMAIL: 'you@domain.com'` sends you an email for each new lead.
 4. Save. Choose **`setup`** in the function dropdown, click **Run** and approve the permissions.
+   This creates two tabs: **Leads** (where leads arrive) and **Settings** (where you edit source and sub-source).
    (If Google shows "unverified app", click Advanced → Go to project. It's your own script.)
 5. Optional: run **`testWebhook`**. A test row should appear in the `Leads` tab.
 6. Click **Deploy → New deployment → ⚙ → Web app**:
@@ -39,8 +40,7 @@ Running `setup` on an empty sheet creates this header row:
 | source | sub-source | received at | client name | phone | email | event type | event date | event venue | guests | budget | additional message |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 
-- **source** is `Feasto` for every lead, unless the lead sends its own `source`. Change `CONFIG.DEFAULT_SOURCE` to use a different default.
-- **sub-source** says which form the lead came from (see below).
+- **source** and **sub-source** come from the **Settings** tab (see below). Out of the box, source is `Feasto` and sub-source is the form's name.
 - **received at** is filled in by the script with the time the lead arrived.
 - **The other columns** are filled from the lead's fields.
 
@@ -82,6 +82,26 @@ Each form sets its sub-source in one of two ways:
    (`%20` is how a URL writes a space.)
 
 A lead with no sub-source is still saved, with that cell left blank.
+
+### Settings tab
+
+`setup` creates a **Settings** tab where you control what goes in the source and sub-source columns, without touching the code:
+
+| form sends | source | sub-source |
+|---|---|---|
+| (default) | Feasto | |
+| website-general inquiry | Feasto | website-general inquiry |
+| website-instaquote | Feasto | website-instaquote |
+
+- **form sends** is the `sub_source` in that form's webhook URL (or the `sub-source` field it sends). It's how the script recognises the form. Capitals, spaces and `-` don't matter.
+- **source** and **sub-source** are what get written to the Leads tab for that form. Edit them any time. For example, change `website-instaquote` to `Website - InstaQuote` in the sub-source column, and your Wix URL stays the same.
+- **Leave sub-source blank** to save what the form sends, unchanged. **Leave source blank** to use the (default) row's source.
+- **The (default) row** is used for leads that match no row, or that send no sub-source.
+- **To add a form**, add a row, then use its **form sends** value as `sub_source` in the new form's webhook URL.
+- **Changes apply to the next lead.** You don't need to redeploy.
+
+If a lead sends its own `source`, that wins over the Settings tab.
+`setup` only creates the Settings tab if it doesn't exist, so running it again never undoes your edits.
 
 ## What it accepts
 
