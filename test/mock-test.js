@@ -261,6 +261,58 @@ setup();
 assert.deepStrictEqual(settingsGrid.slice(0, 3).map((r) => r.slice(6, 8)),
   [['salesperson', 'active'], ['Gillian', true], ['Sherilyn', true]]);
 
+// ---- assignExistingLeads: old leads with no one assigned
+resetSheets();
+// An older Leads tab: no "assigned to" column yet, a blank gap row, and capitalised headers
+makeSheet('Leads');
+sheets.Leads.grid = [
+  ['source', 'sub-source', 'received at', 'client name', 'phone', 'email'],
+  ['Feasto', 'website-instaquote', '2026-12-01 09:00:00', 'Old1', '+15550001', 'o1@x.com'],
+  ['', '', '', '', '', ''],
+  ['Feasto', 'website-general inquiry', '2026-12-02 09:00:00', 'Old2', '', 'o2@x.com'],
+  ['Feasto', 'website-instaquote', '2026-12-03 09:00:00', 'Old3', '', 'o3@x.com'],
+];
+setup();
+assignExistingLeads();
+const leadsCol = (h) => grid.slice(1).map((r) => r[grid[0].indexOf(h)]);
+assert.strictEqual(grid[0][6], 'assigned to');
+assert.deepStrictEqual(leadsCol('assigned to'), ['Gillian', '', 'Sherilyn', 'Gillian']);
+assert.deepStrictEqual(tabRows('Gillian').map((r) => [r['client name'], r['received at']]),
+  [['Old1', '2026-12-01 09:00:00'], ['Old3', '2026-12-03 09:00:00']]); // original times kept
+assert.deepStrictEqual(tabRows('Sherilyn').map((r) => [r['client name'], r['sub-source']]), [['Old2', 'website-general inquiry']]);
+assert.strictEqual(tabRows('Gillian')[0].phone, "'+15550001"); // phone kept as text
+
+// The rotation carries on for new leads, and running it again changes nothing
+post(JSON.stringify({ name: 'New1', email: 'n1@x.com' }));
+assert.strictEqual(leadsCol('assigned to').slice(-1)[0], 'Sherilyn');
+const counts = () => [tab('Gillian').length, tab('Sherilyn').length];
+const c1 = counts();
+assignExistingLeads();
+assert.deepStrictEqual(counts(), c1);
+
+// A partly assigned sheet: only the blank ones are dealt out; "Assigned To" in capitals is found
+resetSheets();
+makeSheet('Leads');
+sheets.Leads.grid = [
+  ['received at', 'client name', 'email', 'Assigned To'],
+  ['2026-12-01 09:00:00', 'P1', 'p1@x.com', 'Sherilyn'],
+  ['2026-12-02 09:00:00', 'P2', 'p2@x.com', ''],
+];
+setup();
+assignExistingLeads();
+assert.deepStrictEqual(grid.slice(1).map((r) => r[3]), ['Sherilyn', 'Gillian']);
+assert.strictEqual(grid[0].length, 4); // no duplicate column
+assert.deepStrictEqual(tabRows('Gillian').map((r) => r['client name']), ['P2']);
+assert.strictEqual(tab('Sherilyn').length, 1); // P1 was already assigned: not copied again
+
+// Nobody active: nothing is assigned
+resetSheets(); makeSheet('Leads');
+sheets.Leads.grid = [['client name', 'email'], ['Q1', 'q1@x.com']];
+setup();
+settingsGrid[1][7] = false; settingsGrid[2][7] = false;
+assignExistingLeads();
+assert.deepStrictEqual(grid[0], ['client name', 'email']);
+
 resetSheets(); setup(); testWebhook();
 assert.deepStrictEqual(grid[1].slice(0, 12), ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'Test Lead', "'+15551234567",
   'test@example.com', 'Wedding', '2027-06-12', 'Grand Ballroom', 150, '$10,000', 'This is a test lead from testWebhook.']);

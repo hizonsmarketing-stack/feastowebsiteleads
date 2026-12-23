@@ -222,6 +222,75 @@ function setupSettings_() {
   sh.setColumnWidth(3, 220);
 }
 
+/**
+ * Run once from the editor to share out leads that are already in the Leads tab with no
+ * one assigned. Each gets the next salesperson in turn (continuing the rotation), and a
+ * copy goes to that person's tab with its original "received at" time. Leads that already
+ * have someone assigned are skipped, so running it again is safe.
+ */
+function assignExistingLeads() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000); // don't collide with leads arriving at the same moment
+  try {
+    const sheet = getSheet_();
+    if (sheet.getLastRow() < 2 || sheet.getLastColumn() === 0) {
+      console.log('No leads in the ' + sheet.getName() + ' tab.');
+      return;
+    }
+    if (!loadTeam_().length) {
+      console.log('No active salespeople in the Settings tab, so nothing was assigned.');
+      return;
+    }
+
+    const headers = readHeaders_(sheet);
+    let col = headers.map(norm_).indexOf(norm_(ASSIGNED_HEADER));
+    if (col === -1) {
+      col = headers.length;
+      headers.push(ASSIGNED_HEADER);
+      sheet.getRange(1, col + 1, 1, 1).setValues([[ASSIGNED_HEADER]]).setFontWeight('bold');
+    }
+
+    const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues();
+    const pending = [];
+    data.forEach(function (row, i) {
+      const empty = row.every(function (v) { return blank_(v); });
+      if (!empty && blank_(row[col])) {
+        const lead = {};
+        headers.forEach(function (h, j) { if (String(h).trim()) lead[h] = row[j]; });
+        pending.push({ index: i, lead: lead });
+      }
+    });
+    if (!pending.length) {
+      console.log('Every lead already has someone assigned. Nothing to do.');
+      return;
+    }
+
+    assignLeads_(pending.map(function (p) { return p.lead; }));
+
+    // Fill in "assigned to" on the Leads tab
+    const column = data.map(function (row) { return [row[col]]; });
+    pending.forEach(function (p) { column[p.index] = [p.lead[findKey_(p.lead, ASSIGNED_HEADER)]]; });
+    sheet.getRange(2, col + 1, column.length, 1).setValues(column);
+
+    // Copy each lead to its salesperson's tab, keeping its original time
+    const now = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+    const byPerson = {};
+    pending.forEach(function (p) {
+      const person = p.lead[findKey_(p.lead, ASSIGNED_HEADER)];
+      (byPerson[person] = byPerson[person] || []).push(p.lead);
+    });
+    Object.keys(byPerson).forEach(function (person) {
+      writeRows_(getSalesTab_(person), byPerson[person], now, true);
+    });
+
+    console.log('Assigned ' + pending.length + ' existing lead(s): ' + Object.keys(byPerson).map(function (person) {
+      return person + ' ' + byPerson[person].length;
+    }).join(', ') + '.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** Run from the editor to simulate a lead without deploying. */
 function testWebhook() {
   const res = doPost({
@@ -433,7 +502,7 @@ function dedupe_(sheet, leads) {
  * moved). Fields with no column get a new column at the right. An empty tab starts
  * with DEFAULT_HEADERS.
  */
-function writeRows_(sheet, leads, now) {
+function writeRows_(sheet, leads, now, keepTimestamp) {
   if (!leads.length) return;
   const headers = sheet.getLastColumn() > 0 ? readHeaders_(sheet) : DEFAULT_HEADERS.slice();
   if (!findKey_(arrayToKeys_(headers), TIMESTAMP_HEADER)) headers.unshift(TIMESTAMP_HEADER);
@@ -454,7 +523,10 @@ function writeRows_(sheet, leads, now) {
   const rows = leads.map(function (lead) {
     const byLower = {};
     Object.keys(lead).forEach(function (k) { byLower[norm_(k)] = lead[k]; });
-    return lower.map(function (h) { return h === tsNorm ? now : safe_(byLower[h]); });
+    return lower.map(function (h) {
+      if (h === tsNorm && !(keepTimestamp && !blank_(byLower[h]))) return now;
+      return safe_(byLower[h]);
+    });
   });
   sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
 }
@@ -466,7 +538,7 @@ function readHeaders_(sheet) {
 /** Blocks spreadsheet formula injection from public form input. */
 function safe_(v) {
   if (v === undefined || v === null) return '';
-  if (typeof v === 'number' || typeof v === 'boolean') return v;
+  if (typeof v === 'number' || typeof v === 'boolean' || v instanceof Date) return v;
   const s = String(v);
   return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
 }

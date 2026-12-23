@@ -126,6 +126,16 @@ New leads are shared out between the salespeople in turn: Gillian, Sherilyn, Gil
 The rotation is remembered between leads, in the script's own storage (Apps Script → Project Settings → Script Properties, `lastAssignedSalesperson`).
 Deleting that property starts the rotation again from the top of the list.
 
+#### Sharing out leads that arrived before round robin
+
+Leads already in the Leads tab with **assigned to** blank aren't shared out automatically. To share them out, run **`assignExistingLeads`** once from the Apps Script editor (choose it in the function dropdown, then **▶ Run**). It:
+
+- gives each unassigned lead the next salesperson in turn, carrying on the rotation,
+- fills in **assigned to** on the Leads tab, and
+- copies each lead to that salesperson's tab, keeping its original **received at** time.
+
+The **Execution log** says how many leads went to each person. Leads that already have someone assigned are skipped, so running it again is safe.
+
 ## What it accepts
 
 - **JSON**: `{"client name":"Jane","email":"jane@x.com","phone":"+1555..."}`
