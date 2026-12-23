@@ -14,7 +14,7 @@ A free, serverless webhook (Google Apps Script) that appends every incoming lead
    - `DEDUPE_FIELD: 'email'` skips leads whose email is already in the sheet.
    - `NOTIFY_EMAIL: 'you@domain.com'` sends you an email for each new lead.
 4. Save. Choose **`setup`** in the function dropdown, click **Run** and approve the permissions.
-   This creates two tabs: **Leads** (where leads arrive) and **Settings** (where you edit source and sub-source).
+   This creates **Leads** (every lead), **Settings** (source, sub-source and salespeople), and one tab per salesperson (**Gillian** and **Sherilyn**).
    (If Google shows "unverified app", click Advanced → Go to project. It's your own script.)
 5. Optional: run **`testWebhook`**. A test row should appear in the `Leads` tab.
 6. Click **Deploy → New deployment → ⚙ → Web app**:
@@ -37,11 +37,12 @@ Open it in a browser. If you see `{"ok":true,...}`, it's live.
 
 Running `setup` on an empty sheet creates this header row:
 
-| source | sub-source | received at | client name | phone | email | event type | event date | event venue | guests | budget | additional message |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+| source | sub-source | received at | client name | phone | email | event type | event date | event venue | guests | budget | additional message | assigned to |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 
 - **source** and **sub-source** come from the **Settings** tab (see below). Out of the box, source is `Feasto` and sub-source is the form's name.
 - **received at** is filled in by the script with the time the lead arrived.
+- **assigned to** is the salesperson the lead was given to (see [Salespeople](#salespeople-and-round-robin)).
 - **The other columns** are filled from the lead's fields.
 
 ### Field names your forms can send
@@ -102,6 +103,28 @@ A lead with no sub-source is still saved, with that cell left blank.
 
 If a lead sends its own `source`, that wins over the Settings tab.
 `setup` only creates the Settings tab if it doesn't exist, so running it again never undoes your edits.
+
+### Salespeople and round robin
+
+New leads are shared out between the salespeople in turn: Gillian, Sherilyn, Gillian, Sherilyn, and so on.
+
+- **Leads** keeps every lead, with the salesperson's name in **assigned to**.
+- **Each salesperson has their own tab**, named after them, with a copy of just their leads. `setup` creates these with the same headers and header style as the Leads tab.
+- **The list is in the Settings tab**, in columns G and H:
+
+  | salesperson | active |
+  |---|---|
+  | Gillian | ☑ |
+  | Sherilyn | ☑ |
+
+- **Pause someone** (for example on leave) by unticking **active**. Their turns go to the others until you tick it again.
+- **Add someone** by adding their name with **active** ticked. Their tab is created with their first lead, or run `setup` to create it right away.
+- **Duplicate leads** that are skipped don't take anyone's turn.
+- **Renaming someone** in the list starts a new tab under the new name; their old tab is left as it is.
+- If nobody is ticked, leads still go to the Leads tab, with **assigned to** left blank.
+
+The rotation is remembered between leads, in the script's own storage (Apps Script → Project Settings → Script Properties, `lastAssignedSalesperson`).
+Deleting that property starts the rotation again from the top of the list.
 
 ## What it accepts
 

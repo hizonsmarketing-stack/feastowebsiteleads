@@ -39,11 +39,18 @@ const ss = {
   insertSheet: (n) => makeSheet(n),
   getUrl: () => 'u',
 };
-global.SpreadsheetApp = { getActiveSpreadsheet: () => ss };
+global.SpreadsheetApp = { getActiveSpreadsheet: () => ss, CopyPasteType: { PASTE_FORMAT: 'format' } };
+const props = {};
+global.PropertiesService = {
+  getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = v) }),
+};
 // "grid" is the Leads tab; "settings" is the Settings tab
 Object.defineProperty(global, 'grid', { get: () => (sheets.Leads ? sheets.Leads.grid : [[]]) });
 Object.defineProperty(global, 'settingsGrid', { get: () => sheets.Settings.grid });
-const resetSheets = () => Object.keys(sheets).forEach((k) => delete sheets[k]);
+const resetSheets = () => {
+  Object.keys(sheets).forEach((k) => delete sheets[k]);
+  Object.keys(props).forEach((k) => delete props[k]);
+};
 global.Session = { getScriptTimeZone: () => 'UTC' };
 global.LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
 global.Utilities = { formatDate: () => '2026-12-03 10:00:00' };
@@ -72,7 +79,7 @@ const row = (n) => Object.fromEntries(grid[0].map((h, i) => [h, grid[n][i]]));
 setup();
 assert.deepStrictEqual(grid[0], [
   'source', 'sub-source', 'received at', 'client name', 'phone', 'email',
-  'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message',
+  'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message', 'assigned to',
 ]);
 
 // 1. sub-source in the JSON body; source defaults to Feasto; timestamp lands in "received at"
@@ -110,7 +117,7 @@ post('x', 'application/x-www-form-urlencoded', {
   'sub-source': 'website-instaquote',
 });
 assert.deepStrictEqual(grid[6], ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'F', '555', 'f@x.com',
-  'Wedding', '2027-06-12', 'Grand Ballroom', '150', '$10,000', 'Hi']);
+  'Wedding', '2027-06-12', 'Grand Ballroom', '150', '$10,000', 'Hi', 'Sherilyn']);
 
 // 7. Alternate names map to the right columns, in any spelling
 post(JSON.stringify({
@@ -124,8 +131,8 @@ assert.deepStrictEqual(
 assert.strictEqual(g.page_url, 'https://site'); // unknown fields still get their own column
 
 // The 12 columns were never duplicated by spelling variants; only page_url was added
-assert.strictEqual(grid[0].length, 13);
-assert.strictEqual(grid[0][12], 'page_url');
+assert.strictEqual(grid[0].length, 14);
+assert.strictEqual(grid[0][13], 'page_url');
 
 // If a lead sends both "name" and "client name", "client name" wins its column
 post(JSON.stringify({ name: 'nick', 'client name': 'H Real', email: 'h@x.com' }));
@@ -187,10 +194,77 @@ delete sheets.Settings;
 post(JSON.stringify({ name: 'S9', email: 's9@x.com' }), 'application/json', { sub_source: 'website-instaquote' });
 assert.deepStrictEqual([last().source, last()['sub-source']], ['Feasto', 'website-instaquote']);
 
+// ---- Round robin and salesperson tabs
+resetSheets(); setup();
+const tab = (name) => sheets[name].grid;
+const tabRows = (name) => tab(name).slice(1).map((r) => Object.fromEntries(tab(name)[0].map((h, i) => [h, r[i]])));
+const assigned = () => grid.slice(1).map((r) => r[grid[0].indexOf('assigned to')]);
+
+// setup() creates the salesperson list in Settings (G:H) and a tab per person with the Leads headers
+assert.deepStrictEqual(settingsGrid.slice(0, 3).map((r) => r.slice(6, 8)),
+  [['salesperson', 'active'], ['Gillian', true], ['Sherilyn', true]]);
+assert.deepStrictEqual(tab('Gillian')[0], grid[0]);
+assert.deepStrictEqual(tab('Sherilyn')[0], grid[0]);
+
+// Leads alternate, and each copy lands in that person's tab
+for (const n of ['R1', 'R2', 'R3', 'R4']) post(JSON.stringify({ name: n, email: n + '@x.com' }));
+assert.deepStrictEqual(assigned(), ['Gillian', 'Sherilyn', 'Gillian', 'Sherilyn']);
+assert.deepStrictEqual(tabRows('Gillian').map((r) => r['client name']), ['R1', 'R3']);
+assert.deepStrictEqual(tabRows('Sherilyn').map((r) => r['client name']), ['R2', 'R4']);
+assert.strictEqual(tabRows('Gillian')[0].source, 'Feasto');
+assert.strictEqual(tabRows('Gillian')[0]['received at'], '2026-12-03 10:00:00');
+
+// A skipped duplicate doesn't take a turn; a batch keeps rotating
+r = post(JSON.stringify([{ name: 'dup', email: 'R1@x.com' }, { name: 'R5', email: 'r5@x.com' }, { name: 'R6', email: 'r6@x.com' }]));
+assert.deepStrictEqual([r.added, r.skipped_duplicates, r.assigned_to], [2, 1, ['Gillian', 'Sherilyn']]);
+
+// Untick Sherilyn: everything goes to Gillian
+settingsGrid[2][7] = false;
+post(JSON.stringify({ name: 'R7', email: 'r7@x.com' }));
+post(JSON.stringify({ name: 'R8', email: 'r8@x.com' }));
+assert.deepStrictEqual(assigned().slice(-2), ['Gillian', 'Gillian']);
+
+// Re-tick Sherilyn and add a third person; their tab is created with their first lead, in the Leads header style
+settingsGrid[2][7] = true;
+settingsGrid[3] = settingsGrid[3] || [];
+settingsGrid[3][6] = 'Mia'; settingsGrid[3][7] = true;
+for (const n of ['R9', 'R10', 'R11']) post(JSON.stringify({ name: n, email: n + '@x.com' }));
+assert.deepStrictEqual(assigned().slice(-3), ['Sherilyn', 'Mia', 'Gillian']);
+assert.deepStrictEqual(tabRows('Mia').map((r) => r['client name']), ['R10']);
+assert.deepStrictEqual(tab('Mia')[0], grid[0]);
+
+// "no" also pauses someone; nobody active leaves "assigned to" blank and writes to no salesperson tab
+settingsGrid[1][7] = 'no'; settingsGrid[2][7] = false; settingsGrid[3][7] = false;
+const before = tab('Gillian').length;
+r = post(JSON.stringify({ name: 'R12', email: 'r12@x.com' }));
+assert.deepStrictEqual(r.assigned_to, ['']);
+assert.strictEqual(assigned().slice(-1)[0], '');
+assert.strictEqual(tab('Gillian').length, before);
+settingsGrid[1][7] = true; settingsGrid[2][7] = true;
+
+// A salesperson tab with its columns moved still gets the right values
+const gTab = tab('Gillian');
+gTab.forEach((row) => { const t = row[3]; row[3] = row[5]; row[5] = t; }); // swap client name and email
+post(JSON.stringify({ name: 'R13', email: 'r13@x.com' }));
+post(JSON.stringify({ name: 'R14', email: 'r14@x.com' }));
+const gl = tabRows('Gillian').slice(-1)[0];
+assert.ok(['R13', 'R14'].includes(gl['client name']) && gl.email === gl['client name'].toLowerCase() + '@x.com');
+
+// Running setup() again keeps the edited list
+setup();
+assert.strictEqual(settingsGrid[3][6], 'Mia');
+
+// An older Settings tab without the salesperson list gets one from setup()
+resetSheets(); setup();
+settingsGrid.forEach((row) => row.splice(6));
+setup();
+assert.deepStrictEqual(settingsGrid.slice(0, 3).map((r) => r.slice(6, 8)),
+  [['salesperson', 'active'], ['Gillian', true], ['Sherilyn', true]]);
+
 resetSheets(); setup(); testWebhook();
 assert.deepStrictEqual(grid[1].slice(0, 12), ['Feasto', 'website-instaquote', '2026-12-03 10:00:00', 'Test Lead', "'+15551234567",
   'test@example.com', 'Wedding', '2027-06-12', 'Grand Ballroom', 150, '$10,000', 'This is a test lead from testWebhook.']);
-assert.strictEqual(grid[0].length, 12);
+assert.strictEqual(grid[0].length, 13);
 
 console.table(grid);
 console.log('All tests passed');
