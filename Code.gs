@@ -20,6 +20,9 @@ const CONFIG = {
   // edit the Settings tab instead. These are only used if the Settings tab is missing.
   DEFAULT_SOURCE: 'Feasto',
   SUB_SOURCES: ['website-general inquiry', 'website-instaquote'],
+  // Starting salespeople for the Settings tab. Leads rotate between them (round robin),
+  // and each gets a tab named after them. After setup(), edit the list in the Settings tab.
+  SALESPEOPLE: ['Gillian', 'Sherilyn'],
   TIMEZONE: Session.getScriptTimeZone(),
 
   // Other field names a form may send for each column. Matching ignores capitals,
@@ -42,10 +45,15 @@ const SOURCE_HEADER = 'source';
 const SUB_SOURCE_HEADER = 'sub-source';
 const SETTINGS_DEFAULT_KEY = '(default)';
 const SETTINGS_HEADERS = ['form sends', 'source', 'sub-source'];
+const ASSIGNED_HEADER = 'assigned to';
+const TEAM_HEADERS = ['salesperson', 'active'];
+const TEAM_COLUMN = 7; // the salesperson list starts in column G of the Settings tab
+const ROUND_ROBIN_KEY = 'lastAssignedSalesperson';
 
 const DEFAULT_HEADERS = [
   SOURCE_HEADER, SUB_SOURCE_HEADER, TIMESTAMP_HEADER, 'client name', 'phone', 'email',
   'event type', 'event date', 'event venue', 'guests', 'budget', 'additional message',
+  ASSIGNED_HEADER,
 ];
 
 /** Health check: open the URL in a browser to confirm it's live. */
@@ -80,7 +88,12 @@ function doPost(e) {
   try {
     const result = appendLeads_(leads);
     if (CONFIG.NOTIFY_EMAIL && result.added.length) notify_(result.added);
-    return json_({ ok: true, added: result.added.length, skipped_duplicates: result.skipped });
+    return json_({
+      ok: true,
+      added: result.added.length,
+      skipped_duplicates: result.skipped,
+      assigned_to: result.added.map(function (l) { return l[findKey_(l, ASSIGNED_HEADER)] || ''; }),
+    });
   } catch (err) {
     console.error(err);
     return json_({ ok: false, error: String(err) });
@@ -97,7 +110,91 @@ function setup() {
     sheet.setFrozenRows(1);
   }
   setupSettings_();
-  console.log('Ready. Sheets: ' + sheet.getName() + ', ' + CONFIG.SETTINGS_SHEET_NAME);
+  setupTeam_();
+  const team = loadTeam_();
+  team.forEach(getSalesTab_);
+  console.log('Ready. Sheets: ' + [sheet.getName(), CONFIG.SETTINGS_SHEET_NAME].concat(team).join(', '));
+}
+
+/** Adds the salesperson list to the Settings tab (columns G:H) if it isn't there yet. */
+function setupTeam_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SETTINGS_SHEET_NAME);
+  if (!sh || String(sh.getRange(1, TEAM_COLUMN, 1, 1).getValues()[0][0]).trim()) return;
+  const people = CONFIG.SALESPEOPLE;
+  sh.getRange(1, TEAM_COLUMN, 1, 2).setValues([TEAM_HEADERS]).setFontWeight('bold');
+  if (people.length) {
+    sh.getRange(2, TEAM_COLUMN, people.length, 1).setValues(people.map(function (p) { return [p]; }));
+    const boxes = sh.getRange(2, TEAM_COLUMN + 1, people.length, 1);
+    boxes.insertCheckboxes();
+    boxes.setValues(people.map(function () { return [true]; }));
+  }
+  sh.getRange(1, TEAM_COLUMN + 3, 5, 1).setValues([
+    ['Salespeople'],
+    ['• New leads rotate between the checked salespeople, one at a time (round robin).'],
+    ['• Each salesperson gets a tab named after them, with a copy of their leads.'],
+    ['• Uncheck "active" to pause someone. Add a name (and tick its box) to add someone.'],
+    ['• Run setup again after adding someone to create their tab now, or it appears with their first lead.'],
+  ]);
+  sh.getRange(1, TEAM_COLUMN + 3).setFontWeight('bold');
+  sh.setColumnWidth(TEAM_COLUMN, 160);
+}
+
+/**
+ * The active salespeople from the Settings tab, in order. A box left unticked (or "no")
+ * pauses that person. Falls back to CONFIG.SALESPEOPLE if the list isn't in the Settings tab.
+ */
+function loadTeam_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SETTINGS_SHEET_NAME);
+  if (!sh || !String(sh.getRange(1, TEAM_COLUMN, 1, 1).getValues()[0][0]).trim()) {
+    return CONFIG.SALESPEOPLE.slice();
+  }
+  if (sh.getLastRow() < 2) return [];
+  const team = [];
+  sh.getRange(2, TEAM_COLUMN, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+    const name = String(r[0]).trim();
+    const active = r[1] !== false && !/^(no|n|false|off|0)$/i.test(String(r[1]).trim());
+    if (name && active) team.push(name);
+  });
+  return team;
+}
+
+/**
+ * Gives each lead the next active salesperson in turn. The last person assigned is saved
+ * in the script's properties, so the rotation carries on between leads.
+ */
+function assignLeads_(leads) {
+  const team = loadTeam_();
+  if (!team.length || !leads.length) return;
+  const props = PropertiesService.getScriptProperties();
+  const names = team.map(norm_);
+  let last = props.getProperty(ROUND_ROBIN_KEY) || '';
+  leads.forEach(function (lead) {
+    const next = team[(names.indexOf(norm_(last)) + 1) % team.length];
+    lead[findKey_(lead, ASSIGNED_HEADER) || ASSIGNED_HEADER] = next;
+    last = next;
+  });
+  props.setProperty(ROUND_ROBIN_KEY, last);
+}
+
+/** The salesperson's tab, created with the Leads tab's headers and header style if missing. */
+function getSalesTab_(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (sh) return sh;
+  sh = ss.insertSheet(name);
+  const leadsSheet = getSheet_();
+  const hasHeaders = leadsSheet.getLastColumn() > 0;
+  const headers = hasHeaders ? readHeaders_(leadsSheet) : DEFAULT_HEADERS.slice();
+  const target = sh.getRange(1, 1, 1, headers.length);
+  target.setValues([headers]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  if (hasHeaders) {
+    leadsSheet.getRange(1, 1, 1, headers.length)
+      .copyTo(target, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+    for (let c = 1; c <= headers.length; c++) sh.setColumnWidth(c, leadsSheet.getColumnWidth(c));
+    sh.setRowHeight(1, leadsSheet.getRowHeight(1));
+  }
+  return sh;
 }
 
 /** Creates the Settings tab with starting values. Never overwrites a Settings tab that exists. */
@@ -288,12 +385,59 @@ function isFieldEntry_(x) {
 
 function appendLeads_(leads) {
   const sheet = getSheet_();
-  let headers = sheet.getLastColumn() > 0
-    ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String)
-    : [];
+  const result = dedupe_(sheet, leads);
+  assignLeads_(result.fresh);
+
+  const now = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  writeRows_(sheet, result.fresh, now);
+
+  // Copy each lead to its salesperson's tab
+  const byPerson = {};
+  result.fresh.forEach(function (lead) {
+    const person = lead[findKey_(lead, ASSIGNED_HEADER)];
+    if (!person) return;
+    (byPerson[person] = byPerson[person] || []).push(lead);
+  });
+  Object.keys(byPerson).forEach(function (person) {
+    writeRows_(getSalesTab_(person), byPerson[person], now);
+  });
+
+  return { added: result.fresh, skipped: result.skipped };
+}
+
+/** Drops leads whose CONFIG.DEDUPE_FIELD value is already in the Leads tab (or earlier in the batch). */
+function dedupe_(sheet, leads) {
+  if (!CONFIG.DEDUPE_FIELD) return { fresh: leads, skipped: 0 };
+  const seen = new Set();
+  if (sheet.getLastRow() > 1 && sheet.getLastColumn() > 0) {
+    const col = readHeaders_(sheet).map(norm_).indexOf(norm_(CONFIG.DEDUPE_FIELD));
+    if (col !== -1) {
+      sheet.getRange(2, col + 1, sheet.getLastRow() - 1, 1).getValues()
+        .forEach(function (r) { seen.add(String(r[0]).trim().toLowerCase()); });
+    }
+  }
+  const fresh = [];
+  let skipped = 0;
+  leads.forEach(function (lead) {
+    const k = findKey_(lead, CONFIG.DEDUPE_FIELD);
+    const v = k ? String(lead[k]).trim().toLowerCase() : '';
+    if (v && seen.has(v)) { skipped++; return; }
+    if (v) seen.add(v);
+    fresh.push(lead);
+  });
+  return { fresh: fresh, skipped: skipped };
+}
+
+/**
+ * Appends leads to a tab, matching fields to that tab's own headers (so columns can be
+ * moved). Fields with no column get a new column at the right. An empty tab starts
+ * with DEFAULT_HEADERS.
+ */
+function writeRows_(sheet, leads, now) {
+  if (!leads.length) return;
+  const headers = sheet.getLastColumn() > 0 ? readHeaders_(sheet) : DEFAULT_HEADERS.slice();
   if (!findKey_(arrayToKeys_(headers), TIMESTAMP_HEADER)) headers.unshift(TIMESTAMP_HEADER);
 
-  // Add any new fields as new columns (case-insensitive match on existing ones)
   const lower = headers.map(norm_);
   leads.forEach(function (lead) {
     Object.keys(lead).forEach(function (k) {
@@ -306,41 +450,17 @@ function appendLeads_(leads) {
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
   sheet.setFrozenRows(1);
 
-  // Optional dedupe
-  let seen = null;
-  const dedupeCol = CONFIG.DEDUPE_FIELD ? lower.indexOf(norm_(CONFIG.DEDUPE_FIELD)) : -1;
-  if (dedupeCol !== -1 && sheet.getLastRow() > 1) {
-    seen = new Set(sheet.getRange(2, dedupeCol + 1, sheet.getLastRow() - 1, 1).getValues()
-      .map(function (r) { return String(r[0]).trim().toLowerCase(); }));
-  }
-
   const tsNorm = norm_(TIMESTAMP_HEADER);
-  const now = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
-  const rows = [];
-  const added = [];
-  let skipped = 0;
-
-  leads.forEach(function (lead) {
+  const rows = leads.map(function (lead) {
     const byLower = {};
     Object.keys(lead).forEach(function (k) { byLower[norm_(k)] = lead[k]; });
-
-    if (seen && dedupeCol !== -1) {
-      const key = String(byLower[lower[dedupeCol]] || '').trim().toLowerCase();
-      if (key && seen.has(key)) { skipped++; return; }
-      if (key) seen.add(key);
-    }
-
-    rows.push(lower.map(function (h, i) {
-      if (h === tsNorm) return now;
-      return safe_(byLower[h]);
-    }));
-    added.push(lead);
+    return lower.map(function (h) { return h === tsNorm ? now : safe_(byLower[h]); });
   });
+  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+}
 
-  if (rows.length) {
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
-  }
-  return { added: added, skipped: skipped };
+function readHeaders_(sheet) {
+  return sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
 }
 
 /** Blocks spreadsheet formula injection from public form input. */
